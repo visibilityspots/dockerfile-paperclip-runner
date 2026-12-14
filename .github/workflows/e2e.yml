@@ -1,0 +1,23 @@
+name: e2e
+
+on:
+  push:
+    tags:
+      - '*'
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # the production run: read-only root, tmpfs /tmp, three capabilities, sshd start and
+      # key login for every runner user (dgoss cannot run with --read-only)
+      - name: Build
+        run: docker build -t paperclip-runner:e2e .
+      - name: Test
+        run: bash test/e2e.sh paperclip-runner:e2e

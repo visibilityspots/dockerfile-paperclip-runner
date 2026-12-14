@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    tags:
+      - '*'
+  # test only: the shared workflow skips deploy on pull requests
+  pull_request:
+    branches: [main]
+
+# new repos get a read-only GITHUB_TOKEN; the release and CHANGELOG commit need write
+permissions:
+  contents: write
+
+jobs:
+  main:
+    uses: visibilityspots/github-workflows/.github/workflows/main.yml@main
+    with:
+      platforms: linux/amd64
+      # the entrypoint needs a mounted host key; goss only checks static properties
+      run_args: '--entrypoint sleep'
+      goss_cmd: '3600'
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

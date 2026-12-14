@@ -20,12 +20,14 @@ RUN apt-get update \
 
 # Fixed uid/gid per user. Shadow field '*' (not '!'): no password, but key login still works.
 # The homes and /workspace/<user> are mount points at runtime (the root filesystem is read-only).
-RUN for entry in rn-inbound:10001 rn-web:10002 rn-ops:10003; do \
+# One command per line under set -e: a failing groupadd or useradd of any round breaks the build.
+RUN set -eu; \
+    for entry in rn-inbound:10001 rn-web:10002 rn-ops:10003; do \
         name="${entry%%:*}"; id="${entry##*:}"; \
-        groupadd --gid "$id" "$name" \
-        && useradd --uid "$id" --gid "$id" --create-home --home-dir "/home/$name" --shell /bin/bash --password '*' "$name" \
-        && install -d -o "$name" -g "$name" -m 0700 "/workspace/$name" \
-        && chmod 0700 "/home/$name"; \
+        groupadd --gid "$id" "$name"; \
+        useradd --uid "$id" --gid "$id" --create-home --home-dir "/home/$name" --shell /bin/bash --password '*' "$name"; \
+        install -d -o "$name" -g "$name" -m 0700 "/workspace/$name"; \
+        chmod 0700 "/home/$name"; \
     done
 
 # /run/sshd is the privilege separation directory sshd chroots into before authentication.

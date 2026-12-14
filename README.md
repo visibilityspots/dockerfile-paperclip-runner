@@ -46,7 +46,7 @@ Mounts (everything else is read-only):
 | Path | Content | Requirements |
 |---|---|---|
 | `/run/ssh-host/ssh_host_ed25519_key` | the sshd host key | owned by root, mode `0600`; required, the container exits 1 without it |
-| `/run/ssh-authorized/<user>` | one `authorized_keys` file per user | owned by root or the user, not writable by group or others, directory too (sshd `StrictModes`); every line starts with `restrict` |
+| `/run/ssh-authorized/<user>` | one `authorized_keys` file per user | readable by that user, because sshd reads it after dropping root, and not writable by group or others (sshd `StrictModes`): owned by root with mode `0644`, or by the user with `0600`. Not root with `0600`: every login of that user is then refused. The directory is traversable by the user (`0755`) and not group- or world-writable. Every line starts with `restrict` |
 | `/home/<user>` | `$HOME` of the user (Claude keeps its login and settings here) | owned by the user, mode `0700` |
 | `/workspace/<user>` | the path to use as `remoteWorkspacePath` for that user | owned by the user, mode `0700` |
 | `/tmp` | tmpfs | writable by everyone, as usual |
@@ -87,20 +87,22 @@ also `curl`, `jq` and `tini`. `node` is there for the Paperclip bridge
 ## Capabilities: why sshd runs as root
 
 sshd cannot switch to another uid without root, and one process cannot serve three uids as a
-non-root user. The image therefore starts sshd as root, with a measured minimum of capabilities
-and everything else dropped:
+non-root user. The image therefore starts sshd as root, with the minimum of capabilities that CI
+proves and everything else dropped:
 
-| Capability | Why | Measured |
+| Capability | Why | Without it |
 |---|---|---|
-| `SETUID` | switch to the runner user after login | login fails without it |
-| `SETGID` | set gid and supplementary groups of that user | login fails without it |
-| `SYS_CHROOT` | the pre-authentication child chroots into `/run/sshd` | login fails without it; sshd logs `chroot("/run/sshd"): Operation not permitted` |
+| `SETUID` | switch to the runner user after login | sshd starts, the login is refused |
+| `SETGID` | set gid and supplementary groups of that user | sshd starts, the login is refused |
+| `SYS_CHROOT` | the pre-authentication child chroots into `/run/sshd` | sshd starts, the login is refused |
 
-Measured on 2026-12-14 by starting the container with `--cap-drop ALL` plus these three, then removing
-each of the three in turn: every run without one of them refused the login. Not needed: `CHOWN`,
-`DAC_OVERRIDE`, `NET_BIND_SERVICE` (port 2222), and no PAM (`UsePAM no`). The one exception: a login
-that allocates a pty (an `authorized_keys` line without `restrict`, or `ssh -t`) also needs `CHOWN`,
-because sshd hands the tty to the user; the image does not ask for it.
+The last column is checked on every CI run (`test/e2e.sh`, step 6): the container starts with
+`--cap-drop ALL` plus these three and logs in; it is then started again three times with one of the
+three removed, and each time sshd comes up but the login is refused. The same run shows that
+`CHOWN`, `DAC_OVERRIDE` and `NET_BIND_SERVICE` (port 2222) are not needed (there is no PAM:
+`UsePAM no`). The one exception: a login that allocates a pty (an `authorized_keys` line without
+`restrict`, or `ssh -t`) also needs `CHOWN`, because sshd hands the tty to the user; the image
+does not ask for it.
 
 What this buys and costs:
 
@@ -110,6 +112,12 @@ What this buys and costs:
 - The three users share one kernel, one pid namespace and `/tmp`. They are separated by file
   permissions, not by a sandbox: one runner user can see the processes of another (not their
   environment or files), and can fill `/tmp`.
+- OpenSSH 9.8 and later (this image has 10.x) penalises failed logins per source address: from
+  about 15 s of accumulated penalty sshd refuses every new connection from that address, for up
+  to 10 minutes (`PerSourcePenalties`). The three roles connect from the same address, so one role
+  with a wrong key that retries quickly can lock out the other two for a while. Fix the key; do
+  not switch the penalties off, they are also the brake on guessing. (From the OpenSSH
+  documentation, not measured here.)
 
 **Could sshd run without root?** Technically yes: one sshd per user, each started as that user on
 its own port, with its own host key (a non-root sshd can only log in its own user and must be able
@@ -163,9 +171,10 @@ Two layers, both run by CI on a pull request:
    made on the spot, then logs in as each user over ssh. It checks that sshd starts, the host key
    is the mounted one, the commands are found without a login shell, `claude` has the pinned
    version, homes and workspaces are writable and private, sessions hold no capabilities, and that
-   passwords, root, an unknown key, a key of another user and forwarding are all refused. dgoss
-   cannot do this itself: it copies goss into the container, which a read-only root filesystem
-   refuses.
+   an unknown key and a key of another user are refused. The sshd settings for passwords, root and
+   forwarding are read back with `sshd -T`. Last, it restarts the container three times with one
+   of the capabilities removed and requires the login to fail each time. dgoss cannot do this
+   itself: it copies goss into the container, which a read-only root filesystem refuses.
 
    ```
    $ bash test/e2e.sh visibilityspots/paperclip-runner:latest      # RUNTIME=podman to use podman

@@ -2,9 +2,9 @@
 # End-to-end test of the image the way it runs in production: read-only root filesystem,
 # tmpfs on /tmp, only the three measured capabilities, no-new-privileges, host key and
 # authorized_keys mounted. Proves that sshd starts and that key login works for the three
-# users. All keys are throwaway and live in a temp dir (host) or in volumes (container) that
-# are removed at the end. dgoss cannot do this: it copies goss into the container, which a
-# read-only root filesystem refuses.
+# users, and that each of the three capabilities is needed (step 6). All keys are throwaway and
+# live in a temp dir (host) or in volumes (container) that are removed at the end. dgoss cannot
+# do this: it copies goss into the container, which a read-only root filesystem refuses.
 #
 # usage: test/e2e.sh <image>      (RUNTIME=podman to use podman)
 set -euo pipefail
@@ -12,6 +12,7 @@ set -euo pipefail
 image=${1:?usage: test/e2e.sh <image>}
 rt=${RUNTIME:-docker}
 users=(rn-inbound rn-web rn-ops)
+caps=(SETUID SETGID SYS_CHROOT)
 want_claude=$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' "$(dirname "$0")/../Dockerfile")
 
 work=$(mktemp -d)
@@ -34,11 +35,13 @@ check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then pass "$d"; else fail 
 # refuse <description> <command...>: passes when the command fails
 refuse() { local d=$1; shift; if "$@" >/dev/null 2>&1; then fail "$d"; else pass "$d"; fi; }
 
-# the production flags; the host key, authorized_keys and writable homes are mounts
-common=(--read-only --tmpfs /tmp --cap-drop ALL --cap-add SETUID --cap-add SETGID
-        --cap-add SYS_CHROOT --security-opt no-new-privileges
+# the production flags; the host key, authorized_keys and writable homes are mounts.
+# The capabilities come separately (capflags), so step 6 can take them away one by one.
+common=(--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges
         -v "$run_id-host:/run/ssh-host:ro" -v "$run_id-auth:/run/ssh-authorized:ro")
 for u in "${users[@]}"; do common+=(-v "/home/$u" -v "/workspace/$u"); done
+capflags=()
+for k in "${caps[@]}"; do capflags+=(--cap-add "$k"); done
 
 ssh_opts=(-p "$port" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10
           -o UserKnownHostsFile="$work/known_hosts" -o StrictHostKeyChecking=yes)
@@ -47,7 +50,7 @@ ssh_as() { local u=$1 key=$2; shift 2; ssh "${ssh_opts[@]}" -i "$key" "$u@127.0.
 # 1. no host key mounted: the entrypoint must refuse to start, not generate one
 "$rt" volume create "$run_id-host" >/dev/null
 "$rt" volume create "$run_id-auth" >/dev/null
-out=$("$rt" run --rm "${common[@]}" "$image" 2>&1) && rc=0 || rc=$?
+out=$("$rt" run --rm "${common[@]}" "${capflags[@]}" "$image" 2>&1) && rc=0 || rc=$?
 if [ "$rc" -ne 0 ] && grep -q 'host key .* is missing' <<<"$out"; then
     pass "no host key: entrypoint exits $rc with a clear message"
 else
@@ -60,6 +63,7 @@ for u in "${users[@]}" stranger; do ssh-keygen -q -t ed25519 -N '' -f "$work/$u"
 { echo "[127.0.0.1]:$port $(cut -d' ' -f1,2 "$work/host.pub")"; } >"$work/known_hosts"
 
 # the volumes are filled by a throwaway container of the image itself (root-owned files, like a mount)
+# authorized_keys: root-owned and 0644, because sshd reads it as the user who logs in
 fill=(--rm --entrypoint sh -v "$run_id-host:/h" -v "$run_id-auth:/a" -e HOST_KEY="$(cat "$work/host")")
 for u in "${users[@]}"; do fill+=(-e "KEY_${u//-/_}=restrict $(cat "$work/$u.pub")"); done
 "$rt" run "${fill[@]}" "$image" -c '
@@ -71,7 +75,7 @@ for u in "${users[@]}"; do fill+=(-e "KEY_${u//-/_}=restrict $(cat "$work/$u.pub
     chmod 0644 /a/*' >/dev/null
 
 # 3. the real entrypoint, tini as pid 1
-"$rt" run -d --name "$ctr" -p "127.0.0.1:$port:2222" "${common[@]}" "$image" >/dev/null
+"$rt" run -d --name "$ctr" -p "127.0.0.1:$port:2222" "${common[@]}" "${capflags[@]}" "$image" >/dev/null
 for _ in $(seq 1 30); do
     ssh-keyscan -p "$port" 127.0.0.1 >/dev/null 2>&1 && break
     sleep 1
@@ -111,17 +115,33 @@ for u in "${users[@]}"; do
     done
 done
 
-# 5. refusals
+# 5. refusals. Passwords, root and forwarding are proven by the sshd -T lines below: a client
+# test for them would also pass without the setting (no password is ever offered, no root key is
+# mounted, and `restrict` already blocks forwarding).
 refuse "a key authorized for rn-web cannot log in as rn-ops" ssh_as rn-ops "$work/rn-web" true
 refuse "an unknown key cannot log in" ssh_as rn-web "$work/stranger" true
-refuse "root cannot log in" ssh_as root "$work/rn-web" true
-refuse "password login is refused" ssh "${ssh_opts[@]}" -o PubkeyAuthentication=no -o PreferredAuthentications=password rn-web@127.0.0.1 true
-refuse "remote port forwarding is refused" ssh "${ssh_opts[@]}" -i "$work/rn-web" -o ExitOnForwardFailure=yes -R 0:127.0.0.1:22 rn-web@127.0.0.1 true
 effective=$("$rt" exec "$ctr" /usr/sbin/sshd -T 2>&1 || true)
 for line in 'passwordauthentication no' 'kbdinteractiveauthentication no' 'permitrootlogin no' \
             'allowusers rn-inbound' 'allowusers rn-web' 'allowusers rn-ops' 'allowtcpforwarding no' 'allowagentforwarding no' \
             'x11forwarding no' 'permittunnel no' 'authenticationmethods publickey'; do
     grep -qxF "$line" <<<"$effective" && pass "sshd -T: $line" || fail "sshd -T: $line"
+done
+
+# 6. every capability is needed: start again with one of the three removed. sshd must come up
+# (its own log says so; a published port alone proves nothing, the port proxy accepts without a
+# listener) and the login that works above must now be refused.
+for drop in "${caps[@]}"; do
+    "$rt" rm -vf "$ctr" >/dev/null
+    keep=()
+    for k in "${caps[@]}"; do [ "$k" = "$drop" ] || keep+=(--cap-add "$k"); done
+    "$rt" run -d --name "$ctr" -p "127.0.0.1:$port:2222" "${common[@]}" "${keep[@]}" "$image" >/dev/null
+    up=0
+    for _ in $(seq 1 30); do
+        if "$rt" logs "$ctr" 2>&1 | grep -q 'Server listening'; then up=1; break; fi
+        sleep 1
+    done
+    if [ "$up" -eq 1 ]; then pass "without $drop: sshd is listening"; else fail "without $drop: sshd did not come up"; fi
+    refuse "without $drop: key login is refused" ssh_as rn-web "$work/rn-web" true
 done
 
 echo

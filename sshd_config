@@ -1,0 +1,33 @@
+# Key-only sshd for the three runner users. Everything that changes per deployment is mounted:
+# the host key (/run/ssh-host) and the authorized_keys files (/run/ssh-authorized/<user>).
+# Port above 1024: binding does not need NET_BIND_SERVICE.
+Port 2222
+HostKey /run/ssh-host/ssh_host_ed25519_key
+# /tmp is the only writable path besides the mounts.
+PidFile /tmp/sshd.pid
+AuthorizedKeysFile /run/ssh-authorized/%u
+
+AllowUsers rn-inbound rn-web rn-ops
+PermitRootLogin no
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+HostbasedAuthentication no
+# No PAM: it needs more capabilities (and a writable /var/log) for nothing we use.
+UsePAM no
+StrictModes yes
+
+DisableForwarding yes
+AllowTcpForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+GatewayPorts no
+PermitUserEnvironment no
+PermitUserRC no
+
+PrintMotd no
+PrintLastLog no
+LogLevel INFO

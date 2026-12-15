@@ -1,0 +1,112 @@
+# Static properties of the image. dgoss runs it in a container with the entrypoint replaced by
+# sleep: it cannot use --read-only (dgoss copies goss in with `cp`), so the real read-only run,
+# the sshd start and the key logins are tested by test/e2e.sh.
+user:
+  rn-inbound:
+    exists: true
+    uid: 10001
+    gid: 10001
+    groups: [rn-inbound]
+    home: /home/rn-inbound
+    shell: /bin/bash
+  rn-web:
+    exists: true
+    uid: 10002
+    gid: 10002
+    groups: [rn-web]
+    home: /home/rn-web
+    shell: /bin/bash
+  rn-ops:
+    exists: true
+    uid: 10003
+    gid: 10003
+    groups: [rn-ops]
+    home: /home/rn-ops
+    shell: /bin/bash
+
+group:
+  rn-inbound:
+    exists: true
+    gid: 10001
+  rn-web:
+    exists: true
+    gid: 10002
+  rn-ops:
+    exists: true
+    gid: 10003
+
+file:
+  # homes and workspaces are private to their user
+  /home/rn-inbound: {exists: true, filetype: directory, owner: rn-inbound, group: rn-inbound, mode: "0700"}
+  /home/rn-web: {exists: true, filetype: directory, owner: rn-web, group: rn-web, mode: "0700"}
+  /home/rn-ops: {exists: true, filetype: directory, owner: rn-ops, group: rn-ops, mode: "0700"}
+  /workspace/rn-inbound: {exists: true, filetype: directory, owner: rn-inbound, group: rn-inbound, mode: "0700"}
+  /workspace/rn-web: {exists: true, filetype: directory, owner: rn-web, group: rn-web, mode: "0700"}
+  /workspace/rn-ops: {exists: true, filetype: directory, owner: rn-ops, group: rn-ops, mode: "0700"}
+  # mount points and the privilege separation directory sshd needs on a read-only root
+  /run/sshd: {exists: true, filetype: directory, owner: root, mode: "0755"}
+  /run/ssh-host: {exists: true, filetype: directory}
+  /run/ssh-authorized: {exists: true, filetype: directory}
+  # no key material in the image
+  /etc/ssh/ssh_host_ed25519_key: {exists: false}
+  /etc/ssh/ssh_host_rsa_key: {exists: false}
+  /etc/ssh/ssh_host_ecdsa_key: {exists: false}
+  /etc/ssh/sshd_config:
+    exists: true
+    contains:
+      - /^HostKey \/run\/ssh-host\/ssh_host_ed25519_key$/
+      - /^AuthorizedKeysFile \/run\/ssh-authorized\/%u$/
+      - /^AllowUsers rn-inbound rn-web rn-ops$/
+      - /^PasswordAuthentication no$/
+      - /^KbdInteractiveAuthentication no$/
+      - /^PermitRootLogin no$/
+      - /^AllowTcpForwarding no$/
+      - /^AllowAgentForwarding no$/
+      - /^X11Forwarding no$/
+      - /^PermitTunnel no$/
+      - /^PidFile \/tmp\/sshd.pid$/
+
+command:
+  no ssh host key of any type in the image:
+    exec: "! ls /etc/ssh/ssh_host_* >/dev/null 2>&1"
+    exit-status: 0
+  no setuid or setgid file in the image:
+    exec: "test -z \"$(find / -xdev -type f \\( -perm -4000 -o -perm -2000 \\) 2>/dev/null)\""
+    exit-status: 0
+  rn-inbound has no password but is not locked:
+    exec: getent shadow rn-inbound
+    exit-status: 0
+    stdout:
+      - "rn-inbound:*:"
+  rn-web has no password but is not locked:
+    exec: getent shadow rn-web
+    exit-status: 0
+    stdout:
+      - "rn-web:*:"
+  rn-ops has no password but is not locked:
+    exec: getent shadow rn-ops
+    exit-status: 0
+    stdout:
+      - "rn-ops:*:"
+  the entrypoint refuses to start without a host key:
+    exec: /usr/local/bin/entrypoint.sh
+    exit-status: 1
+    stderr:
+      - "host key /run/ssh-host/ssh_host_ed25519_key is missing or unreadable"
+  what Paperclip needs on the remote is present and executable:
+    exec: for c in sh base64 tar mktemp cp node claude git curl jq tini sshd; do command -v "$c" >/dev/null || { echo "missing $c"; exit 1; }; done
+    exit-status: 0
+  claude is the pinned version:
+    exec: claude --version
+    exit-status: 0
+    stdout:
+      - "2.1.346"
+  node is on the path:
+    exec: node --version
+    exit-status: 0
+    stdout:
+      - "v24."
+  sshd config is valid:
+    # -t needs the host key to exist; a throwaway one in /tmp, gone with the container
+    exec: ssh-keygen -q -t ed25519 -N '' -f /tmp/hostkey && sshd -t -o HostKey=/tmp/hostkey
+    exit-status: 0

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.2.0] - 2026-12-16
+### :construction_worker: Build System
+- [`1586b51`](https://github.com/visibilityspots/dockerfile-paperclip-runner/commit/1586b517a640477097cd5d1ba8fef33c0cca373e) - build multi-arch (amd64, arm64) and run e2e on both *(PR [#3](https://github.com/visibilityspots/dockerfile-paperclip-runner/pull/3) by [@visibilityspots](https://github.com/visibilityspots))*
+
+
 ## [v0.1.0] - 2026-12-15
 ### :sparkles: New Features
 - [`6e67b30`](https://github.com/visibilityspots/dockerfile-paperclip-runner/commit/6e67b30efdaafdde73dfefaa2e068bc8c1cbc9c4) - add the paperclip runner image *(PR [#1](https://github.com/visibilityspots/dockerfile-paperclip-runner/pull/1) by [@visibilityspots](https://github.com/visibilityspots))*
@@ -12,3 +17,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [`5e20f60`](https://github.com/visibilityspots/dockerfile-paperclip-runner/commit/5e20f6075596af812eccc038c33a8f0c6ac0206f) - add the build, e2e, trivy and Docker Hub description workflows *(commit by [@visibilityspots](https://github.com/visibilityspots))*
 
 [v0.1.0]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/44f945944d51f6a53878d75b0cf0355b481fb7fc...v0.1.0
+[v0.2.0]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/v0.1.0...v0.2.0

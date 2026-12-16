@@ -12,7 +12,18 @@ permissions:
 
 jobs:
   e2e:
-    runs-on: ubuntu-latest
+    # native runners per architecture, no QEMU: sshd and the native Claude Code binary are
+    # tested the way they run on the cluster (arm64 for the inbound pilot, VIS-454)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    name: e2e (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       # the production run: read-only root, tmpfs /tmp, three capabilities, sshd start and

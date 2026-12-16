@@ -16,7 +16,7 @@ jobs:
   main:
     uses: visibilityspots/github-workflows/.github/workflows/main.yml@main
     with:
-      platforms: linux/amd64
+      platforms: linux/amd64,linux/arm64
       # the entrypoint needs a mounted host key; goss only checks static properties
       run_args: '--entrypoint sleep'
       goss_cmd: '3600'

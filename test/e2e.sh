@@ -2,7 +2,9 @@
 # End-to-end test of the image the way it runs in production: read-only root filesystem,
 # tmpfs on /tmp, only the three measured capabilities, no-new-privileges, host key and
 # authorized_keys mounted. Proves that sshd starts and that key login works for the three
-# users, and that each of the three capabilities is needed (step 6). All keys are throwaway and
+# users, and that each of the three capabilities is needed (step 6). Step 7 proves the optional
+# lockdown of /secrets and /local (extra capabilities, which of them are dropped again, and that
+# the image still starts with only the three). All keys are throwaway and
 # live in a temp dir (host) or in volumes (container) that are removed at the end. dgoss cannot
 # do this: it copies goss into the container, which a read-only root filesystem refuses.
 #
@@ -23,7 +25,7 @@ failures=0
 
 cleanup() {
     "$rt" rm -vf "$ctr" >/dev/null 2>&1 || true
-    "$rt" volume rm -f "$run_id-host" "$run_id-auth" >/dev/null 2>&1 || true
+    "$rt" volume rm -f "$run_id-host" "$run_id-auth" "$run_id-secrets" "$run_id-local" >/dev/null 2>&1 || true
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -143,6 +145,112 @@ for drop in "${caps[@]}"; do
     if [ "$up" -eq 1 ]; then pass "without $drop: sshd is listening"; else fail "without $drop: sshd did not come up"; fi
     refuse "without $drop: key login is refused" ssh_as rn-web "$work/rn-web" true
 done
+
+# 7. lockdown of /secrets and /local before sshd starts. The orchestrator mounts both owned by
+# another uid (nobody, 65534); the volumes below imitate that. Capabilities are named in capital
+# letters; the three of step 6 are always present.
+lock_mounts=(-v "$run_id-secrets:/secrets" -v "$run_id-local:/local")
+dirs_as_mounted="65534:755 65534:755 "     # <owner>:<mode> of /secrets and /local, then the entries in /local
+dirs_locked="0:700 0:755 0"
+
+# seed [hard]: fresh volumes owned by nobody. "hard" adds a directory without access for others
+# (0700) and one without any access (0000), the cases that would need DAC_OVERRIDE if root did
+# not own them before it touches them.
+seed() {
+    "$rt" rm -vf "$ctr" >/dev/null 2>&1 || true
+    "$rt" volume rm -f "$run_id-secrets" "$run_id-local" >/dev/null
+    "$rt" volume create "$run_id-secrets" >/dev/null
+    "$rt" volume create "$run_id-local" >/dev/null
+    "$rt" run --rm --entrypoint sh "${lock_mounts[@]}" -e HARD="${1:-}" "$image" -c '
+        echo token > /secrets/token
+        mkdir -p /local/cache/deep && echo x > /local/cache/deep/file && echo x > /local/top
+        if [ -n "$HARD" ]; then
+            mkdir /local/private && echo x > /local/private/file && chmod 0700 /local/private
+            mkdir /local/locked && echo x > /local/locked/file && chmod 0000 /local/locked
+        fi
+        chown -R 65534:65534 /secrets /local
+        chmod 0755 /secrets /local' >/dev/null
+}
+
+# boot <extra run args and --cap-add flags...>: the real entrypoint; waits for the own log line of sshd
+boot() {
+    "$rt" rm -vf "$ctr" >/dev/null 2>&1 || true
+    "$rt" run -d --name "$ctr" -p "127.0.0.1:$port:2222" "${common[@]}" "${capflags[@]}" "$@" "$image" >/dev/null
+    local l
+    for _ in $(seq 1 30); do
+        l=$("$rt" logs "$ctr" 2>&1 || true)
+        if grep -q 'Server listening' <<<"$l"; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+has_log() { local l; l=$("$rt" logs "$ctr" 2>&1 || true); grep -qF -- "$1" <<<"$l"; }
+lock_state() { "$rt" exec "$ctr" sh -c 'echo "$(stat -c %u:%a /secrets) $(stat -c %u:%a /local) $(ls -A /local | wc -l)"'; }
+# the capability sets of the sshd parent (not of a session): Prm, Eff and Bnd, de-duplicated
+sshd_caps() { "$rt" exec "$ctr" sh -c 'grep -E "^Cap(Prm|Eff|Bnd):" /proc/$(cat /tmp/sshd.pid)/status | cut -f2 | sort -u | tr "\n" " "'; }
+# logins <description>: all three users get in with the restrict keys and hold no capabilities
+logins() {
+    local u o
+    for u in "${users[@]}"; do
+        o=$(ssh_as "$u" "$work/$u" "echo \"u=\$(id -un) caps=\$(grep CapEff /proc/self/status | cut -f2)\"" 2>&1) || true
+        if [ "$o" = "u=$u caps=0000000000000000" ]; then pass "$1: $u logs in and its session holds no capabilities"; else fail "$1: $u login: $o"; fi
+    done
+}
+# done_locked <description>: the directories are locked down, the runner users cannot enter /secrets
+done_locked() {
+    local s; s=$(lock_state)
+    if [ "$s" = "$dirs_locked" ]; then pass "$1: /secrets is root 0700, /local is empty and root 0755"; else fail "$1: directories are '$s', want '$dirs_locked'"; fi
+    has_log 'lockdown done' && pass "$1: log says lockdown done" || fail "$1: no 'lockdown done' in the log"
+    refuse "$1: a runner user cannot list /secrets" ssh_as rn-web "$work/rn-web" 'ls /secrets'
+}
+
+# 7a. only the three capabilities (today's job spec): the image starts as before, says the
+# lockdown was skipped, and leaves both directories as they were
+seed
+if boot "${lock_mounts[@]}"; then pass "3 caps: sshd is listening"; else fail "3 caps: sshd did not come up"; fi
+has_log 'lockdown skipped: capabilities missing: CHOWN FOWNER' && pass "3 caps: log says the lockdown was skipped" || fail "3 caps: no skip line in the log"
+s=$(lock_state)
+if [[ $s == "$dirs_as_mounted"* && $s != *" 0" ]]; then pass "3 caps: /secrets and /local are untouched"; else fail "3 caps: directories changed: '$s'"; fi
+logins "3 caps"
+
+# 7b. the same, but the lockdown is demanded: refuse to start, never reach sshd
+out=$("$rt" run --rm -e LOCKDOWN_REQUIRED=1 "${common[@]}" "${lock_mounts[@]}" "${capflags[@]}" "$image" 2>&1) && rc=0 || rc=$?
+if [ "$rc" -eq 1 ] && grep -q 'refusing to start' <<<"$out" && ! grep -q 'Server listening' <<<"$out"; then
+    pass "3 caps + LOCKDOWN_REQUIRED=1: exits 1 before sshd starts"
+else
+    fail "3 caps + LOCKDOWN_REQUIRED=1: exit $rc: $out"
+fi
+
+# 7c. the extra capabilities but no directories mounted (a plain docker run): skipped, still starts
+if boot --cap-add CHOWN --cap-add FOWNER; then pass "CHOWN+FOWNER without /secrets and /local: sshd is listening"; else fail "CHOWN+FOWNER without /secrets and /local: sshd did not come up"; fi
+has_log 'lockdown skipped: /secrets does not exist' && pass "CHOWN+FOWNER without /secrets: log says the lockdown was skipped" || fail "no 'does not exist' line in the log"
+
+# 7d. CHOWN + FOWNER, no SETPCAP: the lockdown works, even with a 0700 and a 0000 directory in
+# /local, but the extra capabilities stay with sshd (they cannot be dropped without SETPCAP)
+seed hard
+if boot "${lock_mounts[@]}" --cap-add CHOWN --cap-add FOWNER; then pass "CHOWN+FOWNER: sshd is listening"; else fail "CHOWN+FOWNER: sshd did not come up"; fi
+done_locked "CHOWN+FOWNER"
+has_log 'SETPCAP is not granted' && pass "CHOWN+FOWNER: log says the capabilities are kept" || fail "CHOWN+FOWNER: no SETPCAP line in the log"
+c=$(sshd_caps); echo "info: CHOWN+FOWNER, sshd Prm/Eff/Bnd: $c"
+[ "$c" = "00000000000400c9 " ] && pass "CHOWN+FOWNER: sshd keeps SETUID SETGID SYS_CHROOT CHOWN FOWNER (not dropped)" || fail "CHOWN+FOWNER: sshd caps '$c'"
+logins "CHOWN+FOWNER"
+
+# 7e. + SETPCAP (and LOCKDOWN_REQUIRED=1, which must not get in the way): dropped before sshd
+seed hard
+if boot "${lock_mounts[@]}" -e LOCKDOWN_REQUIRED=1 --cap-add CHOWN --cap-add FOWNER --cap-add SETPCAP; then pass "CHOWN+FOWNER+SETPCAP: sshd is listening"; else fail "CHOWN+FOWNER+SETPCAP: sshd did not come up"; fi
+done_locked "CHOWN+FOWNER+SETPCAP"
+has_log 'dropping CHOWN, DAC_OVERRIDE, FOWNER and SETPCAP' && pass "CHOWN+FOWNER+SETPCAP: log says the capabilities are dropped" || fail "CHOWN+FOWNER+SETPCAP: no drop line in the log"
+c=$(sshd_caps); echo "info: CHOWN+FOWNER+SETPCAP, sshd Prm/Eff/Bnd: $c"
+[ "$c" = "00000000000400c0 " ] && pass "CHOWN+FOWNER+SETPCAP: sshd is left with SETUID SETGID SYS_CHROOT" || fail "CHOWN+FOWNER+SETPCAP: sshd caps '$c'"
+logins "CHOWN+FOWNER+SETPCAP"
+
+# 7f. + DAC_OVERRIDE as well: works the same and is dropped too
+seed hard
+if boot "${lock_mounts[@]}" --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --cap-add SETPCAP; then pass "all four extra caps: sshd is listening"; else fail "all four extra caps: sshd did not come up"; fi
+done_locked "all four extra caps"
+c=$(sshd_caps); echo "info: all four extra caps, sshd Prm/Eff/Bnd: $c"
+[ "$c" = "00000000000400c0 " ] && pass "all four extra caps: sshd is left with SETUID SETGID SYS_CHROOT" || fail "all four extra caps: sshd caps '$c'"
+logins "all four extra caps"
 
 echo
 if [ "$failures" -ne 0 ]; then

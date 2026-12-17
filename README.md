@@ -23,7 +23,10 @@ The image guarantees:
   [Tests](#tests)).
 - **Key login only.** No passwords, no root login, no forwarding of any kind.
 - **Claude runs as the runner user, never as root**, with no capabilities at all.
-- **`linux/amd64` only.** Claude Code ships a native binary per platform and the target host is amd64.
+- **`/secrets` and `/local` can be locked before sshd starts** (optional, needs two more
+  capabilities, see [Lockdown](#optional-lockdown-of-secrets-and-local)). Without them the image
+  starts as it always did.
+- **Multi-arch: `linux/amd64` and `linux/arm64`.** Claude Code ships a native binary per platform.
 
 ## Run
 
@@ -127,9 +130,52 @@ the result needs three ports, three host keys and a small supervisor in the entr
 single root sshd with three capabilities is the smaller option. The alternative stays open for the
 day a third party must not run as root at all, even for authentication.
 
+## Optional lockdown of `/secrets` and `/local`
+
+An orchestrator can mount two directories into the container that belong to another uid (the
+usual `nobody`): `/secrets` (task secrets and sockets) and `/local`. Everything in the container
+that runs as a runner user could read or write them. Between a restart of only this container and
+the moment a separate hardening step has run, that is a window of about a second. The entrypoint
+closes it itself, **before sshd is started**:
+
+1. `/secrets` becomes `root:root` mode `0700` (only the directory; its content is not touched).
+2. `/local` is emptied (the directory stays, it may be a mount) and becomes `root:root` mode `0755`.
+3. Only then sshd is executed.
+
+It needs capabilities the image does not have by default:
+
+| Capability | Why | Without it |
+|---|---|---|
+| `CHOWN` | give both directories (and everything in `/local`) to root | lockdown skipped |
+| `FOWNER` | `chmod` on the directories once they are root's | lockdown skipped |
+| `SETPCAP` (optional) | remove the capabilities above from the bounding set before sshd is executed | sshd keeps `CHOWN` and `FOWNER` for its whole life |
+| `DAC_OVERRIDE` | not needed: `/local` is chowned to root first, so root owns every entry, also a `0700` or `0000` directory (checked in `test/e2e.sh`, step 7) | n/a |
+
+With `SETPCAP`, sshd is executed with `setpriv` (util-linux, already in the image) with `CHOWN`,
+`DAC_OVERRIDE`, `FOWNER` and `SETPCAP` removed from the bounding set. Lowering only the effective
+set would not help: root gets every bounding-set capability back at `exec`. The result is the same
+as without lockdown: sshd holds `SETUID`, `SETGID` and `SYS_CHROOT` and nothing else, the sessions
+of the runner users still hold none, and key login with `restrict` keys works for all three users.
+
+**Compatibility.** With only `SETUID`, `SETGID` and `SYS_CHROOT` (or when `/secrets` or `/local`
+does not exist) the image starts exactly as before and writes one line to stderr:
+
+```
+entrypoint: lockdown skipped: capabilities missing: CHOWN FOWNER; /secrets and /local stay as mounted
+```
+
+A bump of the image therefore never breaks a deployment that has not been given the extra
+capabilities. If the lockdown starts but a command fails, the entrypoint logs `lockdown failed` and
+starts sshd anyway.
+
+**Fail closed.** Set `LOCKDOWN_REQUIRED=1` to make the container exit 1 (`refusing to start`)
+whenever the lockdown did not happen, for whatever reason. The default is off, because a missing
+capability in a job spec should not take the runner down. Turn it on once the capabilities are in
+place and a silent downgrade would be worse than no runner.
+
 ## Configuration
 
-Nothing is read from environment variables; the image is configured by its mounts. `sshd_config`:
+The image is configured by its mounts, and by one optional environment variable. `sshd_config`:
 
 | Setting | Value |
 |---|---|
@@ -142,6 +188,10 @@ Nothing is read from environment variables; the image is configured by its mount
 | `DisableForwarding`, `AllowTcpForwarding`, `AllowAgentForwarding`, `X11Forwarding`, `PermitTunnel` | off |
 | `PidFile` | `/tmp/sshd.pid` |
 
+| Environment variable | Default | Effect |
+|---|---|---|
+| `LOCKDOWN_REQUIRED` | unset (`0`) | `1`: exit 1 when the [lockdown](#optional-lockdown-of-secrets-and-local) did not happen |
+
 Logs go to stderr (`sshd -D -e`), one line per login and refusal. `tini` is pid 1.
 
 ## Build
@@ -150,7 +200,7 @@ Logs go to stderr (`sshd -D -e`), one line per login and refusal. `tini` is pid 
 $ docker build -t visibilityspots/paperclip-runner:latest .
 ```
 
-Only `linux/amd64` is built. To bump Claude Code: change `CLAUDE_CODE_VERSION` in the Dockerfile
+Built for `linux/amd64` and `linux/arm64`. To bump Claude Code: change `CLAUDE_CODE_VERSION` in the Dockerfile
 **and** the version string in `goss.yaml`. Dependabot bumps the node base image.
 
 ## Tests
@@ -159,8 +209,8 @@ Two layers, both run by CI on a pull request:
 
 1. `goss.yaml`, run by [dgoss](https://github.com/goss-org/goss/tree/master/extras/dgoss) with
    `--entrypoint sleep`: users, uids, groups, modes of homes and workspaces, shadow field `*`, no ssh
-   host key in the image, no setuid file, the required commands, the pinned Claude version, the
-   `sshd_config`, and the entrypoint refusing to start without a host key.
+   host key in the image, no setuid file, the required commands, `setpriv`, the pinned Claude
+   version, the `sshd_config`, and the entrypoint refusing to start without a host key.
 
    ```
    $ dgoss run --entrypoint sleep visibilityspots/paperclip-runner:latest 60
@@ -172,9 +222,14 @@ Two layers, both run by CI on a pull request:
    is the mounted one, the commands are found without a login shell, `claude` has the pinned
    version, homes and workspaces are writable and private, sessions hold no capabilities, and that
    an unknown key and a key of another user are refused. The sshd settings for passwords, root and
-   forwarding are read back with `sshd -T`. Last, it restarts the container three times with one
-   of the capabilities removed and requires the login to fail each time. dgoss cannot do this
-   itself: it copies goss into the container, which a read-only root filesystem refuses.
+   forwarding are read back with `sshd -T`. Step 6 restarts the container three times with one
+   of the capabilities removed and requires the login to fail each time. Step 7 mounts volumes
+   owned by uid 65534 on `/secrets` and `/local` and starts the image with only the three
+   capabilities (skip line, directories untouched, login works), with `LOCKDOWN_REQUIRED=1`
+   (refuses), without the directories (skip line), and with `CHOWN`+`FOWNER`, with `SETPCAP` added
+   and with `DAC_OVERRIDE` added: directories locked, the capability sets of the sshd parent read
+   from `/proc`, and all three users logging in. dgoss cannot do this itself: it copies goss into
+   the container, which a read-only root filesystem refuses.
 
    ```
    $ bash test/e2e.sh visibilityspots/paperclip-runner:latest      # RUNTIME=podman to use podman

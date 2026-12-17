@@ -96,6 +96,9 @@ command:
   what Paperclip needs on the remote is present and executable:
     exec: for c in sh base64 tar mktemp cp node claude git curl jq tini sshd; do command -v "$c" >/dev/null || { echo "missing $c"; exit 1; }; done
     exit-status: 0
+  setpriv is there, the entrypoint drops the lockdown capabilities with it:
+    exec: setpriv --bounding-set=-chown,-dac_override,-fowner,-setpcap --inh-caps=-all --dump
+    exit-status: 0
   claude is the pinned version:
     exec: claude --version
     exit-status: 0

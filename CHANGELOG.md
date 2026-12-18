@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.3.0] - 2026-12-18
+### :sparkles: New Features
+- [`b3cf5e5`](https://github.com/visibilityspots/dockerfile-paperclip-runner/commit/b3cf5e53b5f99cd442c0885f6e8dd20078eac6d9) - **entrypoint**: lock down /secrets and /local before sshd starts *(PR [#4](https://github.com/visibilityspots/dockerfile-paperclip-runner/pull/4) by [@visibilityspots](https://github.com/visibilityspots))*
+
+
 ## [v0.2.0] - 2026-12-16
 ### :construction_worker: Build System
 - [`1586b51`](https://github.com/visibilityspots/dockerfile-paperclip-runner/commit/1586b517a640477097cd5d1ba8fef33c0cca373e) - build multi-arch (amd64, arm64) and run e2e on both *(PR [#3](https://github.com/visibilityspots/dockerfile-paperclip-runner/pull/3) by [@visibilityspots](https://github.com/visibilityspots))*
@@ -18,3 +23,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 [v0.1.0]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/44f945944d51f6a53878d75b0cf0355b481fb7fc...v0.1.0
 [v0.2.0]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/v0.1.0...v0.2.0
+[v0.3.0]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/v0.2.0...v0.3.0

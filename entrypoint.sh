@@ -4,8 +4,8 @@
 #
 # Optional lockdown, before sshd starts: /secrets becomes root 0700 and /local is emptied and made
 # root 0755. Both belong to another uid when the orchestrator mounts them, and a runner user must
-# not read or write them. It needs CHOWN and FOWNER (DAC_OVERRIDE when a directory in /local is
-# not readable for others). Without them the image starts exactly as before and says so on stderr;
+# not read or write them. It needs CHOWN and FOWNER; DAC_OVERRIDE is not needed (see lockdown()).
+# Without them the image starts exactly as before and says so on stderr;
 # LOCKDOWN_REQUIRED=1 turns that into a refusal to start. With SETPCAP as well, the extra
 # capabilities are removed again before sshd is executed, so sshd keeps only SETUID, SETGID and
 # SYS_CHROOT.
@@ -49,14 +49,18 @@ lockdown() {
         fi
     done
     # /secrets: only the directory itself. Its content (tokens, sockets) is never touched.
-    # /local: chown first, so root owns every entry and may delete it without DAC_OVERRIDE;
-    # u+rwX repairs a directory without owner write; -xdev keeps find on the mounted filesystem.
+    # /local: without DAC_OVERRIDE root only has the "other" permission bits of a directory that
+    # belongs to someone else, and that includes a 0700 or 0000 one. FOWNER lets chmod change any
+    # owner's mode, and chmod -R changes a directory before it descends into it, so a+rwX opens the
+    # whole tree top-down; find then deletes it (-xdev: stay on the mounted filesystem). Only now
+    # that /local is empty it is handed to root and set to 0755.
     if chown root:root "$secrets_dir" && chmod 0700 "$secrets_dir" \
-        && chown -R -h root:root "$local_dir" && chmod -R u+rwX "$local_dir" \
-        && find "$local_dir" -xdev -mindepth 1 -delete && chmod 0755 "$local_dir"; then
+        && chmod -R a+rwX "$local_dir" \
+        && find "$local_dir" -xdev -mindepth 1 -delete \
+        && chown root:root "$local_dir" && chmod 0755 "$local_dir"; then
         return 0
     fi
-    echo "entrypoint: lockdown failed: $secrets_dir or $local_dir could not be changed (DAC_OVERRIDE missing?)" >&2
+    echo "entrypoint: lockdown failed: $secrets_dir or $local_dir could not be changed" >&2
     return 1
 }
 

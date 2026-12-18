@@ -146,10 +146,10 @@ It needs capabilities the image does not have by default:
 
 | Capability | Why | Without it |
 |---|---|---|
-| `CHOWN` | give both directories (and everything in `/local`) to root | lockdown skipped |
-| `FOWNER` | `chmod` on the directories once they are root's | lockdown skipped |
+| `CHOWN` | give `/secrets` and `/local` to root | lockdown skipped |
+| `FOWNER` | `chmod` on directories that belong to another uid, including a `0700` or `0000` one in `/local`, so root can enter and empty them | lockdown skipped |
 | `SETPCAP` (optional) | remove the capabilities above from the bounding set before sshd is executed | sshd keeps `CHOWN` and `FOWNER` for its whole life |
-| `DAC_OVERRIDE` | not needed: `/local` is chowned to root first, so root owns every entry, also a `0700` or `0000` directory (checked in `test/e2e.sh`, step 7) | n/a |
+| `DAC_OVERRIDE` | not needed: `FOWNER` lets `chmod -R a+rwX` open the tree top-down, root then works through the "other" permission bits (checked in `test/e2e.sh`, step 7, with a `0700` and a `0000` directory) | n/a |
 
 With `SETPCAP`, sshd is executed with `setpriv` (util-linux, already in the image) with `CHOWN`,
 `DAC_OVERRIDE`, `FOWNER` and `SETPCAP` removed from the bounding set. Lowering only the effective

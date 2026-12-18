@@ -1,5 +1,6 @@
 # Remote runner for Paperclip agents: Claude Code CLI behind sshd, one unix user per agent role.
-# Runs read-only (--read-only --tmpfs /tmp). Needs root plus SETUID, SETGID and SYS_CHROOT (see README).
+# Runs read-only (--read-only --tmpfs /tmp). Needs root plus SETUID, SETGID and SYS_CHROOT; CHOWN,
+# FOWNER and SETPCAP are optional and switch on the /secrets and /local lockdown (see README).
 FROM node:24.24.0-trixie-slim
 
 # Bump together with the version string in goss.yaml.

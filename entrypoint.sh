@@ -15,6 +15,11 @@ host_key=/run/ssh-host/ssh_host_ed25519_key
 secrets_dir=/secrets
 local_dir=/local
 
+case "${LOCKDOWN_REQUIRED:-0}" in
+    0|1) ;;
+    *) echo "entrypoint: LOCKDOWN_REQUIRED must be 0 or 1, got '$LOCKDOWN_REQUIRED'" >&2; exit 1 ;;
+esac
+
 if [ ! -r "$host_key" ]; then
     echo "entrypoint: host key $host_key is missing or unreadable; mount it, it is never generated" >&2
     exit 1
@@ -49,15 +54,18 @@ lockdown() {
         fi
     done
     # /secrets: only the directory itself. Its content (tokens, sockets) is never touched.
-    # /local: without DAC_OVERRIDE root only has the "other" permission bits of a directory that
-    # belongs to someone else, and that includes a 0700 or 0000 one. FOWNER lets chmod change any
-    # owner's mode, and chmod -R changes a directory before it descends into it, so a+rwX opens the
-    # whole tree top-down; find then deletes it (-xdev: stay on the mounted filesystem). Only now
-    # that /local is empty it is handed to root and set to 0755.
-    if chown root:root "$secrets_dir" && chmod 0700 "$secrets_dir" \
-        && chmod -R a+rwX "$local_dir" \
+    # /local: both directories go to root and are closed (0700) first, so nothing below them is
+    # reachable for a runner user from here on, whatever happens next. Without DAC_OVERRIDE root
+    # only has the "other" permission bits of a directory that belongs to someone else, and that
+    # includes a 0700 or 0000 one; FOWNER lets chmod change any owner's mode. find opens each
+    # directory (a+rwx, \; and not +, because a directory must be open before find descends into
+    # it) and then deletes the tree. -xdev keeps both steps on the /local filesystem: a mount below
+    # /local keeps the modes of its content (only its top directory is opened), the delete then
+    # fails on the mount point, and /local stays root 0700. 0755 is the very last step.
+    if chown root:root "$secrets_dir" "$local_dir" && chmod 0700 "$secrets_dir" "$local_dir" \
+        && find "$local_dir" -xdev -mindepth 1 -type d -exec chmod a+rwx {} \; \
         && find "$local_dir" -xdev -mindepth 1 -delete \
-        && chown root:root "$local_dir" && chmod 0755 "$local_dir"; then
+        && chmod 0755 "$local_dir"; then
         return 0
     fi
     echo "entrypoint: lockdown failed: $secrets_dir or $local_dir could not be changed" >&2

@@ -141,8 +141,9 @@ closes it itself, **before sshd is started**:
 1. `/secrets` and `/local` become `root:root` mode `0700`, so nothing below them is reachable for a
    runner user from here on. Only the directory `/secrets` itself is changed; its content (tokens,
    sockets) is not touched.
-2. The directories below `/local` are opened (`a+rwx`, one by one, top-down) and `/local` is
-   emptied. The directory stays, it may be a mount.
+2. If something is mounted below `/local`, the lockdown stops here (see below). Otherwise the
+   directories below `/local` are opened (`a+rwx`, one by one, top-down) and `/local` is emptied.
+   The directory stays, it may be a mount itself.
 3. `/local` becomes mode `0755`, the last step.
 4. Only then sshd is executed.
 
@@ -182,11 +183,11 @@ image therefore never breaks a deployment that has not been given the extra capa
 `lockdown failed` and starts sshd anyway (unless `LOCKDOWN_REQUIRED=1`). The order above makes a
 failure safe: `/secrets` and `/local` are already root `0700` before anything is opened, and `/local`
 is only opened to `0755` after it was emptied. The known case is a mount below `/local` (a volume on
-`/local/cache`, say): the lockdown does not descend into it (`find -xdev`), so the content of that
-mount keeps its modes, but the mount point cannot be removed and the lockdown fails. Only the top
-directory of that mount is opened (`a+rwx`) on the way. `/local` itself stays `0700` and root's,
-so a runner user cannot reach it. Do not mount anything below `/local` if you want the lockdown to
-succeed.
+`/local/cache`, say). Emptying `/local` would delete the content of that mount, and `find -xdev`
+does not prevent it (two volumes of the same host filesystem report the same device id), so the
+entrypoint reads `/proc/self/mountinfo` and stops before anything below `/local` is opened or
+deleted. The content of the mount is not touched, and `/local` stays `0700` and root's, so a runner
+user cannot reach it. Do not mount anything below `/local` if you want the lockdown to succeed.
 
 **Fail closed.** Set `LOCKDOWN_REQUIRED=1` to make the container exit 1 (`refusing to start`)
 whenever the lockdown did not happen, for whatever reason. The default is off, because a missing

@@ -37,6 +37,18 @@ have_cap() {
     [ -n "$cap_eff" ] && [ $(( 0x$cap_eff >> $1 & 1 )) -eq 1 ]
 }
 
+# no_mount_below <dir>: fails (and says so) when something is mounted below <dir>. Emptying <dir>
+# would delete the content of that mount, and find -xdev does not prevent it: two volumes of the
+# same host filesystem report the same device id. Field 5 of mountinfo is the mount point.
+no_mount_below() {
+    while read -r _ _ _ _ mp _; do
+        case $mp in
+            "$1"/*) echo "entrypoint: $mp is a mount below $1; not emptying $1" >&2; return 1 ;;
+        esac
+    done </proc/self/mountinfo
+    return 0
+}
+
 # Returns 0 when both directories are locked down; otherwise prints why on stderr and returns 1.
 # Explicit returns: inside the `if` that calls it, `set -e` does not apply.
 lockdown() {
@@ -55,16 +67,16 @@ lockdown() {
     done
     # /secrets: only the directory itself. Its content (tokens, sockets) is never touched.
     # /local: both directories go to root and are closed (0700) first, so nothing below them is
-    # reachable for a runner user from here on, whatever happens next. Without DAC_OVERRIDE root
-    # only has the "other" permission bits of a directory that belongs to someone else, and that
-    # includes a 0700 or 0000 one; FOWNER lets chmod change any owner's mode. find opens each
-    # directory (a+rwx, \; and not +, because a directory must be open before find descends into
-    # it) and then deletes the tree. -xdev keeps both steps on the /local filesystem: a mount below
-    # /local keeps the modes of its content (only its top directory is opened), the delete then
-    # fails on the mount point, and /local stays root 0700. 0755 is the very last step.
+    # reachable for a runner user from here on, whatever happens next. Then a mount below /local
+    # stops the lockdown before anything is opened or deleted. Without DAC_OVERRIDE root only has
+    # the "other" permission bits of a directory that belongs to someone else, and that includes a
+    # 0700 or 0000 one; FOWNER lets chmod change any owner's mode. find opens each directory
+    # (a+rwx, \; and not +, because a directory must be open before find descends into it) and
+    # then deletes the tree; symlinks are not followed. 0755 is the very last step.
     if chown root:root "$secrets_dir" "$local_dir" && chmod 0700 "$secrets_dir" "$local_dir" \
-        && find "$local_dir" -xdev -mindepth 1 -type d -exec chmod a+rwx {} \; \
-        && find "$local_dir" -xdev -mindepth 1 -delete \
+        && no_mount_below "$local_dir" \
+        && find "$local_dir" -mindepth 1 -type d -exec chmod a+rwx {} \; \
+        && find "$local_dir" -mindepth 1 -delete \
         && chmod 0755 "$local_dir"; then
         return 0
     fi

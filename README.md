@@ -138,9 +138,13 @@ that runs as a runner user could read or write them. Between a restart of only t
 the moment a separate hardening step has run, that is a window of about a second. The entrypoint
 closes it itself, **before sshd is started**:
 
-1. `/secrets` becomes `root:root` mode `0700` (only the directory; its content is not touched).
-2. `/local` is emptied (the directory stays, it may be a mount) and becomes `root:root` mode `0755`.
-3. Only then sshd is executed.
+1. `/secrets` and `/local` become `root:root` mode `0700`, so nothing below them is reachable for a
+   runner user from here on. Only the directory `/secrets` itself is changed; its content (tokens,
+   sockets) is not touched.
+2. The directories below `/local` are opened (`a+rwx`, one by one, top-down) and `/local` is
+   emptied. The directory stays, it may be a mount.
+3. `/local` becomes mode `0755`, the last step.
+4. Only then sshd is executed.
 
 It needs capabilities the image does not have by default:
 
@@ -149,29 +153,47 @@ It needs capabilities the image does not have by default:
 | `CHOWN` | give `/secrets` and `/local` to root | lockdown skipped |
 | `FOWNER` | `chmod` on directories that belong to another uid, including a `0700` or `0000` one in `/local`, so root can enter and empty them | lockdown skipped |
 | `SETPCAP` (optional) | remove the capabilities above from the bounding set before sshd is executed | sshd keeps `CHOWN` and `FOWNER` for its whole life |
-| `DAC_OVERRIDE` | not needed: `FOWNER` lets `chmod -R a+rwX` open the tree top-down, root then works through the "other" permission bits (checked in `test/e2e.sh`, step 7, with a `0700` and a `0000` directory) | n/a |
+| `DAC_OVERRIDE` | not needed: `/local` belongs to root before anything below it is touched, and `FOWNER` lets `chmod` open each directory below it before `find` descends into it (checked in `test/e2e.sh`, step 7, with a `0700` and a `0000` directory) | n/a |
 
 With `SETPCAP`, sshd is executed with `setpriv` (util-linux, already in the image) with `CHOWN`,
 `DAC_OVERRIDE`, `FOWNER` and `SETPCAP` removed from the bounding set. Lowering only the effective
-set would not help: root gets every bounding-set capability back at `exec`. The result is the same
-as without lockdown: sshd holds `SETUID`, `SETGID` and `SYS_CHROOT` and nothing else, the sessions
-of the runner users still hold none, and key login with `restrict` keys works for all three users.
+set would not help: root gets every bounding-set capability back at `exec`. After a successful
+lockdown the result is the same as without lockdown: sshd holds `SETUID`, `SETGID` and `SYS_CHROOT`
+and nothing else, the sessions of the runner users still hold none, and key login with `restrict`
+keys works for all three users. When the lockdown is skipped or fails, nothing is dropped: sshd keeps
+what it was started with, including `CHOWN`, `FOWNER` and `SETPCAP`.
 
-**Compatibility.** With only `SETUID`, `SETGID` and `SYS_CHROOT` (or when `/secrets` or `/local`
-does not exist) the image starts exactly as before and writes one line to stderr:
+Because `CHOWN` is gone after the drop, a login that allocates a pty (a key without `restrict`, or
+`ssh -t`) is not possible then; see [Capabilities](#capabilities-why-sshd-runs-as-root). The
+runner uses `restrict` keys.
+
+**Compatibility.** With only `SETUID`, `SETGID` and `SYS_CHROOT` the image starts exactly as before
+and writes one line to stderr:
 
 ```
 entrypoint: lockdown skipped: capabilities missing: CHOWN FOWNER; /secrets and /local stay as mounted
 ```
 
-A bump of the image therefore never breaks a deployment that has not been given the extra
-capabilities. If the lockdown starts but a command fails, the entrypoint logs `lockdown failed` and
-starts sshd anyway.
+When the capabilities are there but `/secrets` or `/local` does not exist (a plain `docker run`),
+the line is `entrypoint: lockdown skipped: /secrets does not exist` (or `/local`). A bump of the
+image therefore never breaks a deployment that has not been given the extra capabilities.
+
+**When the lockdown fails.** If a command of the lockdown fails, the entrypoint logs
+`lockdown failed` and starts sshd anyway (unless `LOCKDOWN_REQUIRED=1`). The order above makes a
+failure safe: `/secrets` and `/local` are already root `0700` before anything is opened, and `/local`
+is only opened to `0755` after it was emptied. The known case is a mount below `/local` (a volume on
+`/local/cache`, say): the lockdown does not descend into it (`find -xdev`), so the content of that
+mount keeps its modes, but the mount point cannot be removed and the lockdown fails. Only the top
+directory of that mount is opened (`a+rwx`) on the way. `/local` itself stays `0700` and root's,
+so a runner user cannot reach it. Do not mount anything below `/local` if you want the lockdown to
+succeed.
 
 **Fail closed.** Set `LOCKDOWN_REQUIRED=1` to make the container exit 1 (`refusing to start`)
 whenever the lockdown did not happen, for whatever reason. The default is off, because a missing
 capability in a job spec should not take the runner down. Turn it on once the capabilities are in
-place and a silent downgrade would be worse than no runner.
+place and a silent downgrade would be worse than no runner. Only `0` and `1` are valid; any other
+value (`true`, `yes`) makes the container exit 1 with a message, so a typo cannot switch it off
+unnoticed.
 
 ## Configuration
 
@@ -190,7 +212,7 @@ The image is configured by its mounts, and by one optional environment variable.
 
 | Environment variable | Default | Effect |
 |---|---|---|
-| `LOCKDOWN_REQUIRED` | unset (`0`) | `1`: exit 1 when the [lockdown](#optional-lockdown-of-secrets-and-local) did not happen |
+| `LOCKDOWN_REQUIRED` | unset (`0`) | `1`: exit 1 when the [lockdown](#optional-lockdown-of-secrets-and-local) did not happen. Any other value than `0` or `1`: exit 1 |
 
 Logs go to stderr (`sshd -D -e`), one line per login and refusal. `tini` is pid 1.
 
@@ -226,10 +248,14 @@ Two layers, both run by CI on a pull request:
    of the capabilities removed and requires the login to fail each time. Step 7 mounts volumes
    owned by uid 65534 on `/secrets` and `/local` and starts the image with only the three
    capabilities (skip line, directories untouched, login works), with `LOCKDOWN_REQUIRED=1`
-   (refuses), without the directories (skip line), and with `CHOWN`+`FOWNER`, with `SETPCAP` added
-   and with `DAC_OVERRIDE` added: directories locked, the capability sets of the sshd parent read
-   from `/proc`, and all three users logging in. dgoss cannot do this itself: it copies goss into
-   the container, which a read-only root filesystem refuses.
+   (refuses) and `LOCKDOWN_REQUIRED=true` (refuses), without the directories (skip line), and with
+   `CHOWN`+`FOWNER`, with `SETPCAP` added and with `DAC_OVERRIDE` added: directories locked (also
+   with a `0700` and a `0000` directory and a symlink to `/secrets` in `/local`), the capability
+   sets of the sshd parent read from `/proc`, and all three users logging in. A last start with a
+   volume mounted below `/local` makes the lockdown fail: `/local` must stay root `0700`, the content
+   of the mount must keep its modes, and with `LOCKDOWN_REQUIRED=1` the container must exit 1. The
+   starts that must be refused run under `timeout`. dgoss cannot do this itself: it copies goss
+   into the container, which a read-only root filesystem refuses.
 
    ```
    $ bash test/e2e.sh visibilityspots/paperclip-runner:latest      # RUNTIME=podman to use podman

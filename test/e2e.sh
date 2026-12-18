@@ -3,10 +3,11 @@
 # tmpfs on /tmp, only the three measured capabilities, no-new-privileges, host key and
 # authorized_keys mounted. Proves that sshd starts and that key login works for the three
 # users, and that each of the three capabilities is needed (step 6). Step 7 proves the optional
-# lockdown of /secrets and /local (extra capabilities, which of them are dropped again, and that
-# the image still starts with only the three). All keys are throwaway and
-# live in a temp dir (host) or in volumes (container) that are removed at the end. dgoss cannot
-# do this: it copies goss into the container, which a read-only root filesystem refuses.
+# lockdown of /secrets and /local (extra capabilities, which of them are dropped again, that
+# a failed lockdown leaves /local closed, and that the image still starts with only the three).
+# All keys are throwaway and live in a temp dir (host) or in volumes (container) that are
+# removed at the end. dgoss cannot do this: it copies goss into the container, which a
+# read-only root filesystem refuses.
 #
 # usage: test/e2e.sh <image>      (RUNTIME=podman to use podman)
 set -euo pipefail
@@ -25,7 +26,7 @@ failures=0
 
 cleanup() {
     "$rt" rm -vf "$ctr" >/dev/null 2>&1 || true
-    "$rt" volume rm -f "$run_id-host" "$run_id-auth" "$run_id-secrets" "$run_id-local" >/dev/null 2>&1 || true
+    "$rt" volume rm -f "$run_id-host" "$run_id-auth" "$run_id-secrets" "$run_id-local" "$run_id-vol" >/dev/null 2>&1 || true
     rm -rf "$work"
 }
 trap cleanup EXIT
@@ -148,25 +149,36 @@ done
 
 # 7. lockdown of /secrets and /local before sshd starts. The orchestrator mounts both owned by
 # another uid (nobody, 65534); the volumes below imitate that. Capabilities are named in capital
-# letters; the three of step 6 are always present.
+# letters; the three of step 6 are always present. Every start that must be refused runs under
+# timeout: if the refusal breaks, sshd would run for ever and the step must turn red, not hang.
 lock_mounts=(-v "$run_id-secrets:/secrets" -v "$run_id-local:/local")
+vol_mount=(-v "$run_id-vol:/local/vol")     # a mount below /local
 dirs_as_mounted="65534:755 65534:755 "     # <owner>:<mode> of /secrets and /local, then the entries in /local
 dirs_locked="0:700 0:755 0"
 
-# seed [hard]: fresh volumes owned by nobody. "hard" adds a directory without access for others
-# (0700) and one without any access (0000), the cases that would need DAC_OVERRIDE if root did
-# not own them before it touches them.
+# seed [hard [vol]]: fresh volumes owned by nobody. "hard" adds a directory without access for
+# others (0700) and one without any access (0000), the cases that would need DAC_OVERRIDE if root
+# did not own them before it touches them, and a symlink to /secrets. "vol" adds a mount on
+# /local/vol with a 0600 file in a 0700 directory.
 seed() {
     "$rt" rm -vf "$ctr" >/dev/null 2>&1 || true
-    "$rt" volume rm -f "$run_id-secrets" "$run_id-local" >/dev/null
+    "$rt" volume rm -f "$run_id-secrets" "$run_id-local" "$run_id-vol" >/dev/null
     "$rt" volume create "$run_id-secrets" >/dev/null
     "$rt" volume create "$run_id-local" >/dev/null
-    "$rt" run --rm --entrypoint sh "${lock_mounts[@]}" -e HARD="${1:-}" "$image" -c '
+    "$rt" volume create "$run_id-vol" >/dev/null
+    local extra=()
+    if [ "${2:-}" = vol ]; then extra=("${vol_mount[@]}"); fi
+    "$rt" run --rm --entrypoint sh "${lock_mounts[@]}" "${extra[@]}" -e HARD="${1:-}" -e VOL="${2:-}" "$image" -c '
         echo token > /secrets/token
         mkdir -p /local/cache/deep && echo x > /local/cache/deep/file && echo x > /local/top
         if [ -n "$HARD" ]; then
             mkdir /local/private && echo x > /local/private/file && chmod 0700 /local/private
             mkdir /local/locked && echo x > /local/locked/file && chmod 0000 /local/locked
+            ln -s /secrets /local/escape
+        fi
+        if [ -n "$VOL" ]; then
+            mkdir /local/vol/private && echo x > /local/vol/private/file
+            chmod 0600 /local/vol/private/file && chmod 0700 /local/vol/private
         fi
         chown -R 65534:65534 /secrets /local
         chmod 0755 /secrets /local' >/dev/null
@@ -203,6 +215,18 @@ done_locked() {
     has_log 'lockdown done' && pass "$1: log says lockdown done" || fail "$1: no 'lockdown done' in the log"
     refuse "$1: a runner user cannot list /secrets" ssh_as rn-web "$work/rn-web" 'ls /secrets'
 }
+# refused <description> <expected log text> <extra run args...>: the container must exit 1 before
+# sshd listens, with the text in its output
+refused() {
+    local d=$1 text=$2 out rc
+    shift 2
+    out=$(timeout 60 "$rt" run --rm "${common[@]}" "${capflags[@]}" "$@" "$image" 2>&1) && rc=0 || rc=$?
+    if [ "$rc" -eq 1 ] && grep -qF -- "$text" <<<"$out" && ! grep -q 'Server listening' <<<"$out"; then
+        pass "$d: exits 1 before sshd starts"
+    else
+        fail "$d: exit $rc: $out"
+    fi
+}
 
 # 7a. only the three capabilities (today's job spec): the image starts as before, says the
 # lockdown was skipped, and leaves both directories as they were
@@ -214,19 +238,18 @@ if [[ $s == "$dirs_as_mounted"* && $s != *" 0" ]]; then pass "3 caps: /secrets a
 logins "3 caps"
 
 # 7b. the same, but the lockdown is demanded: refuse to start, never reach sshd
-out=$("$rt" run --rm -e LOCKDOWN_REQUIRED=1 "${common[@]}" "${lock_mounts[@]}" "${capflags[@]}" "$image" 2>&1) && rc=0 || rc=$?
-if [ "$rc" -eq 1 ] && grep -q 'refusing to start' <<<"$out" && ! grep -q 'Server listening' <<<"$out"; then
-    pass "3 caps + LOCKDOWN_REQUIRED=1: exits 1 before sshd starts"
-else
-    fail "3 caps + LOCKDOWN_REQUIRED=1: exit $rc: $out"
-fi
+refused "3 caps + LOCKDOWN_REQUIRED=1" 'refusing to start' -e LOCKDOWN_REQUIRED=1 "${lock_mounts[@]}"
+
+# 7b2. a value other than 0 or 1 is an error, not a switch that is silently off
+refused "3 caps + LOCKDOWN_REQUIRED=true" 'LOCKDOWN_REQUIRED must be 0 or 1' -e LOCKDOWN_REQUIRED=true "${lock_mounts[@]}"
 
 # 7c. the extra capabilities but no directories mounted (a plain docker run): skipped, still starts
 if boot --cap-add CHOWN --cap-add FOWNER; then pass "CHOWN+FOWNER without /secrets and /local: sshd is listening"; else fail "CHOWN+FOWNER without /secrets and /local: sshd did not come up"; fi
 has_log 'lockdown skipped: /secrets does not exist' && pass "CHOWN+FOWNER without /secrets: log says the lockdown was skipped" || fail "no 'does not exist' line in the log"
 
 # 7d. CHOWN + FOWNER, no SETPCAP: the lockdown works, even with a 0700 and a 0000 directory in
-# /local, but the extra capabilities stay with sshd (they cannot be dropped without SETPCAP)
+# /local and a symlink to /secrets (not followed), but the extra capabilities stay with sshd
+# (they cannot be dropped without SETPCAP)
 seed hard
 if boot "${lock_mounts[@]}" --cap-add CHOWN --cap-add FOWNER; then pass "CHOWN+FOWNER: sshd is listening"; else fail "CHOWN+FOWNER: sshd did not come up"; fi
 done_locked "CHOWN+FOWNER"
@@ -251,6 +274,23 @@ done_locked "all four extra caps"
 c=$(sshd_caps); echo "info: all four extra caps, sshd Prm/Eff/Bnd: $c"
 [ "$c" = "00000000000400c0 " ] && pass "all four extra caps: sshd is left with SETUID SETGID SYS_CHROOT" || fail "all four extra caps: sshd caps '$c'"
 logins "all four extra caps"
+
+# 7g. a mount below /local: the delete fails on the mount point, so the lockdown fails. Without
+# LOCKDOWN_REQUIRED sshd still starts, but /local must stay root 0700 (closed) and the content of
+# the mount must keep its modes (it is never opened). The modes inside the mount are read by a
+# throwaway container, because root without DAC_OVERRIDE cannot enter a 0700 directory of nobody.
+seed hard vol
+if boot "${lock_mounts[@]}" "${vol_mount[@]}" --cap-add CHOWN --cap-add FOWNER; then pass "mount below /local: sshd is listening"; else fail "mount below /local: sshd did not come up"; fi
+has_log 'lockdown failed' && pass "mount below /local: log says the lockdown failed" || fail "mount below /local: no 'lockdown failed' in the log"
+s=$("$rt" exec "$ctr" sh -c 'echo "$(stat -c %u:%a /secrets) $(stat -c %u:%a /local)"')
+if [ "$s" = "0:700 0:700" ]; then pass "mount below /local: /secrets and /local are root 0700"; else fail "mount below /local: directories are '$s', want '0:700 0:700'"; fi
+refuse "mount below /local: a runner user cannot list /local" ssh_as rn-web "$work/rn-web" 'ls /local'
+"$rt" rm -vf "$ctr" >/dev/null
+m=$("$rt" run --rm --entrypoint sh -v "$run_id-vol:/v" "$image" -c 'echo "$(stat -c %a /v/private) $(stat -c %a /v/private/file)"' 2>&1) || true
+if [ "$m" = "700 600" ]; then pass "mount below /local: the content of the mount kept its modes"; else fail "mount below /local: modes inside the mount are '$m', want '700 600'"; fi
+
+# 7h. the same state with the lockdown demanded: refuse to start
+refused "mount below /local + LOCKDOWN_REQUIRED=1" 'refusing to start' -e LOCKDOWN_REQUIRED=1 "${lock_mounts[@]}" "${vol_mount[@]}" --cap-add CHOWN --cap-add FOWNER
 
 echo
 if [ "$failures" -ne 0 ]; then

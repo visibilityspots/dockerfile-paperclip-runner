@@ -97,7 +97,8 @@ command:
     exec: for c in sh base64 tar mktemp cp node claude git curl jq tini sshd; do command -v "$c" >/dev/null || { echo "missing $c"; exit 1; }; done
     exit-status: 0
   setpriv is there, the entrypoint drops the lockdown capabilities with it:
-    exec: setpriv --bounding-set=-chown,-dac_override,-fowner,-setpcap --inh-caps=-all --dump
+    # --dump is incompatible with every other option; run the entrypoint's options against true
+    exec: setpriv --inh-caps=-all --bounding-set=-chown,-dac_override,-fowner,-setpcap true
     exit-status: 0
   claude is the pinned version:
     exec: claude --version

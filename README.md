@@ -180,14 +180,17 @@ the line is `entrypoint: lockdown skipped: /secrets does not exist` (or `/local`
 image therefore never breaks a deployment that has not been given the extra capabilities.
 
 **When the lockdown fails.** If a command of the lockdown fails, the entrypoint logs
-`lockdown failed` and starts sshd anyway (unless `LOCKDOWN_REQUIRED=1`). The order above makes a
-failure safe: `/secrets` and `/local` are already root `0700` before anything is opened, and `/local`
-is only opened to `0755` after it was emptied. The known case is a mount below `/local` (a volume on
-`/local/cache`, say). Emptying `/local` would delete the content of that mount, and `find -xdev`
-does not prevent it (two volumes of the same host filesystem report the same device id), so the
-entrypoint reads `/proc/self/mountinfo` and stops before anything below `/local` is opened or
-deleted. The content of the mount is not touched, and `/local` stays `0700` and root's, so a runner
-user cannot reach it. Do not mount anything below `/local` if you want the lockdown to succeed.
+`lockdown failed` and starts sshd anyway (unless `LOCKDOWN_REQUIRED=1`). If the first step itself
+fails (a read-only `/local`, say), `chown` or `chmod` may have changed only some of the two
+directories, and none of them is guaranteed closed. From the second step on the order makes a
+failure safe: `/secrets` and `/local` are already root `0700` before anything is opened, and
+`/local` is only opened to `0755` after it was emptied. The known case is a mount below `/local`
+(a volume on `/local/cache`, say). Emptying `/local` would delete the content of that mount, and
+`find -xdev` does not prevent it (two volumes of the same host filesystem report the same device
+id), so the entrypoint reads `/proc/self/mountinfo` and stops before anything below `/local` is
+opened or deleted. If that table cannot be read, the lockdown fails as well, never as "no mount".
+The content of the mount is not touched, and `/local` stays `0700` and root's, so a runner user
+cannot reach it. Do not mount anything below `/local` if you want the lockdown to succeed.
 
 **Fail closed.** Set `LOCKDOWN_REQUIRED=1` to make the container exit 1 (`refusing to start`)
 whenever the lockdown did not happen, for whatever reason. The default is off, because a missing
@@ -252,11 +255,13 @@ Two layers, both run by CI on a pull request:
    (refuses) and `LOCKDOWN_REQUIRED=true` (refuses), without the directories (skip line), and with
    `CHOWN`+`FOWNER`, with `SETPCAP` added and with `DAC_OVERRIDE` added: directories locked (also
    with a `0700` and a `0000` directory and a symlink to `/secrets` in `/local`), the capability
-   sets of the sshd parent read from `/proc`, and all three users logging in. A last start with a
+   sets of the sshd parent read from `/proc`, and all three users logging in. A start with a
    volume mounted below `/local` makes the lockdown fail: `/local` must stay root `0700`, the content
    of the mount must keep its modes, and with `LOCKDOWN_REQUIRED=1` the container must exit 1. The
-   starts that must be refused run under `timeout`. dgoss cannot do this itself: it copies goss
-   into the container, which a read-only root filesystem refuses.
+   last check cuts the mount check out of the entrypoint and runs it against fixture mount tables,
+   because the real one is always readable: a mount below `/local` and a table that cannot be opened
+   must both fail it. The starts that must be refused run under `timeout`. dgoss cannot do this
+   itself: it copies goss into the container, which a read-only root filesystem refuses.
 
    ```
    $ bash test/e2e.sh visibilityspots/paperclip-runner:latest      # RUNTIME=podman to use podman

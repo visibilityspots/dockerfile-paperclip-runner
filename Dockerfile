@@ -9,12 +9,15 @@ ARG CLAUDE_CODE_VERSION=2.1.346
 # apt-get upgrade: the node image lags behind the Debian security repo.
 # The openssh-server postinst generates host keys; they must not end up in the image, the keys
 # come from a mounted file at runtime. The setuid bits go: nothing here needs them, and three
-# users share one kernel.
+# users share one kernel. npm goes after the install: claude is a native binary, nothing at runtime
+# needs npm, and the npm that ships with the base image carries tar, glob and minimatch versions
+# with open Trivy alerts (the Dependabot bump to node 26 brings the same npm).
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ca-certificates curl git jq openssh-server tini \
     && npm install -g --omit=dev "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
     && rm -f /etc/ssh/ssh_host_* \
     && find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod ug-s {} + \
     && rm -rf /var/lib/apt/lists/* /tmp/* /root/.npm

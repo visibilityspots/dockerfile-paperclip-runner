@@ -105,6 +105,9 @@ command:
     exit-status: 0
     stdout:
       - "2.1.346"
+  npm is gone, the vulnerable tar, glob and minimatch with it:
+    exec: "! command -v npm && ! command -v npx && ! find / -xdev -path '*/node_modules/npm/node_modules/*' -name package.json 2>/dev/null | grep -q ."
+    exit-status: 0
   node is on the path:
     exec: node --version
     exit-status: 0

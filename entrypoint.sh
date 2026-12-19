@@ -37,15 +37,19 @@ have_cap() {
     [ -n "$cap_eff" ] && [ $(( 0x$cap_eff >> $1 & 1 )) -eq 1 ]
 }
 
-# no_mount_below <dir>: fails (and says so) when something is mounted below <dir>. Emptying <dir>
+# no_mount_below <dir> [<mount table>]: fails (and says so) when something is mounted below <dir>,
+# and also when the table cannot be read: no table must never read as "no mount". Emptying <dir>
 # would delete the content of that mount, and find -xdev does not prevent it: two volumes of the
-# same host filesystem report the same device id. Field 5 of mountinfo is the mount point.
+# same host filesystem report the same device id. Field 5 of mountinfo is the mount point. The
+# table defaults to /proc/self/mountinfo; the second argument is there so test/e2e.sh can feed
+# fixtures, because the real file is always readable in CI.
 no_mount_below() {
     while read -r _ _ _ _ mp _; do
         case $mp in
             "$1"/*) echo "entrypoint: $mp is a mount below $1; not emptying $1" >&2; return 1 ;;
         esac
-    done </proc/self/mountinfo
+    done <"${2:-/proc/self/mountinfo}" \
+        || { echo "entrypoint: cannot read ${2:-/proc/self/mountinfo}; not emptying $1" >&2; return 1; }
     return 0
 }
 

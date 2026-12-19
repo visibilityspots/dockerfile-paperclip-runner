@@ -275,10 +275,11 @@ c=$(sshd_caps); echo "info: all four extra caps, sshd Prm/Eff/Bnd: $c"
 [ "$c" = "00000000000400c0 " ] && pass "all four extra caps: sshd is left with SETUID SETGID SYS_CHROOT" || fail "all four extra caps: sshd caps '$c'"
 logins "all four extra caps"
 
-# 7g. a mount below /local: the delete fails on the mount point, so the lockdown fails. Without
-# LOCKDOWN_REQUIRED sshd still starts, but /local must stay root 0700 (closed) and the content of
-# the mount must keep its modes (it is never opened). The modes inside the mount are read by a
-# throwaway container, because root without DAC_OVERRIDE cannot enter a 0700 directory of nobody.
+# 7g. a mount below /local: the entrypoint finds it in the mount table and fails the lockdown
+# before anything is opened or deleted. Without LOCKDOWN_REQUIRED sshd still starts, but /local
+# must stay root 0700 (closed) and the content of the mount must keep its modes (it is never
+# opened). The modes inside the mount are read by a throwaway container, because root without
+# DAC_OVERRIDE cannot enter a 0700 directory of nobody.
 seed hard vol
 if boot "${lock_mounts[@]}" "${vol_mount[@]}" --cap-add CHOWN --cap-add FOWNER; then pass "mount below /local: sshd is listening"; else fail "mount below /local: sshd did not come up"; fi
 has_log 'lockdown failed' && pass "mount below /local: log says the lockdown failed" || fail "mount below /local: no 'lockdown failed' in the log"
@@ -291,6 +292,25 @@ if [ "$m" = "700 600" ]; then pass "mount below /local: the content of the mount
 
 # 7h. the same state with the lockdown demanded: refuse to start
 refused "mount below /local + LOCKDOWN_REQUIRED=1" 'refusing to start' -e LOCKDOWN_REQUIRED=1 "${lock_mounts[@]}" "${vol_mount[@]}" --cap-add CHOWN --cap-add FOWNER
+
+# 7i. the mount check fails closed. /proc/self/mountinfo is always readable here, so the real path
+# cannot reach an unreadable table. The function is cut out of the real entrypoint and run in a
+# throwaway container against fixture tables: a mount below /local must fail it, a table without
+# one (/localx is a sibling, not a child) must pass it, and a table that cannot be opened must fail
+# it, not pass it as "no mount".
+nm=$("$rt" run --rm --entrypoint sh "$image" -c '
+    eval "$(sed -n "/^no_mount_below()/,/^}/p" /usr/local/bin/entrypoint.sh)"
+    t=$(mktemp -d)
+    printf "%s\n" "36 35 98:0 /root / rw - ext4 /dev/root rw" "40 36 98:0 /v /local/vol rw - ext4 /dev/root rw" >"$t/with"
+    printf "%s\n" "36 35 98:0 /root / rw - ext4 /dev/root rw" "41 36 98:0 /v /localx rw - ext4 /dev/root rw" >"$t/without"
+    for f in with without missing; do
+        if no_mount_below /local "$t/$f" 2>/dev/null; then echo "$f=pass"; else echo "$f=fail"; fi
+    done' 2>&1) || true
+if [ "$nm" = "$(printf 'with=fail\nwithout=pass\nmissing=fail')" ]; then
+    pass "no_mount_below: fails on a mount below /local and on an unreadable table, passes without a mount"
+else
+    fail "no_mount_below: got '$nm', want with=fail without=pass missing=fail"
+fi
 
 echo
 if [ "$failures" -ne 0 ]; then

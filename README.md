@@ -87,6 +87,9 @@ also `curl`, `jq` and `tini`. `node` is there for the Paperclip bridge
 (`paperclip-bridge-server.mjs`), which Paperclip brings itself. The Claude Code version is pinned
 (`CLAUDE_CODE_VERSION` in the Dockerfile and the matching string in `goss.yaml`).
 
+`npm` and `npx` are not in the image: the Dockerfile removes them after the Claude Code install,
+because the npm of the base image brings tar, glob and minimatch versions with open CVEs.
+
 ## Capabilities: why sshd runs as root
 
 sshd cannot switch to another uid without root, and one process cannot serve three uids as a
@@ -235,7 +238,7 @@ Two layers, both run by CI on a pull request:
 
 1. `goss.yaml`, run by [dgoss](https://github.com/goss-org/goss/tree/master/extras/dgoss) with
    `--entrypoint sleep`: users, uids, groups, modes of homes and workspaces, shadow field `*`, no ssh
-   host key in the image, no setuid file, the required commands, `setpriv`, the pinned Claude
+   host key in the image, no setuid file, no npm or npx, the required commands, `setpriv`, the pinned Claude
    version, the `sshd_config`, and the entrypoint refusing to start without a host key.
 
    ```

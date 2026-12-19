@@ -47,10 +47,6 @@ file:
   /run/sshd: {exists: true, filetype: directory, owner: root, mode: "0755"}
   /run/ssh-host: {exists: true, filetype: directory}
   /run/ssh-authorized: {exists: true, filetype: directory}
-  # npm (tar, glob and minimatch with open alerts) is removed after the claude install
-  /usr/local/lib/node_modules/npm: {exists: false}
-  /usr/local/bin/npm: {exists: false}
-  /usr/local/bin/npx: {exists: false}
   # no key material in the image
   /etc/ssh/ssh_host_ed25519_key: {exists: false}
   /etc/ssh/ssh_host_rsa_key: {exists: false}

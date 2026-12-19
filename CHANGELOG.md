@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.3.1] - 2026-12-19
+### :bug: Bug Fixes
+- [`f982a30`](https://github.com/visibilityspots/dockerfile-paperclip-runner/commit/f982a30f4af6b7dcc60cdb3b4e8e7705c05d7bda) - **entrypoint**: fail closed on an unreadable mount table, tidy lockdown docs *(PR [#5](https://github.com/visibilityspots/dockerfile-paperclip-runner/pull/5) by [@visibilityspots](https://github.com/visibilityspots))*
+- [`d2019c9`](https://github.com/visibilityspots/dockerfile-paperclip-runner/commit/d2019c974e16185b794ebcb2e7f3626b9251ddf6) - **docker**: remove npm after installing claude code *(PR [#6](https://github.com/visibilityspots/dockerfile-paperclip-runner/pull/6) by [@visibilityspots](https://github.com/visibilityspots))*
+
+
 ## [v0.3.0] - 2026-12-18
 ### :sparkles: New Features
 - [`b3cf5e5`](https://github.com/visibilityspots/dockerfile-paperclip-runner/commit/b3cf5e53b5f99cd442c0885f6e8dd20078eac6d9) - **entrypoint**: lock down /secrets and /local before sshd starts *(PR [#4](https://github.com/visibilityspots/dockerfile-paperclip-runner/pull/4) by [@visibilityspots](https://github.com/visibilityspots))*
@@ -24,3 +30,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [v0.1.0]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/44f945944d51f6a53878d75b0cf0355b481fb7fc...v0.1.0
 [v0.2.0]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/v0.1.0...v0.2.0
 [v0.3.0]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/v0.2.0...v0.3.0
+[v0.3.1]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/v0.3.0...v0.3.1

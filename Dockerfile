@@ -3,6 +3,11 @@
 # FOWNER and SETPCAP are optional and switch on the /secrets and /local lockdown (see README).
 FROM node:26.15.0-trixie-slim
 
+# The version of this image itself, not of anything inside it: a merged agent/* or Dependabot PR is
+# tagged v<IMAGE_VERSION>-<N> (.github/upstream-bump.sh --current reads this line). Raise it by hand
+# in a PR for a new minor or patch.
+ARG IMAGE_VERSION=0.3.1
+
 # Bump together with the version string in goss.yaml.
 ARG CLAUDE_CODE_VERSION=2.1.346
 

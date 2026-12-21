@@ -112,7 +112,7 @@ command:
     exec: node --version
     exit-status: 0
     stdout:
-      - "v24."
+      - "v26."
   sshd config is valid:
     # -t needs the host key to exist; a throwaway one in /tmp, gone with the container
     exec: ssh-keygen -q -t ed25519 -N '' -f /tmp/hostkey && sshd -t -o HostKey=/tmp/hostkey

@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.3.2-2] - 2026-12-29
+### :construction_worker: Build System
+- [`f60745c`](https://github.com/visibilityspots/dockerfile-paperclip-runner/commit/f60745cffe20b0efbc8c89eeaa4ec5481a0620ac) - **deps**: bump node from 26.15.0-trixie-slim to 26.15.1-trixie-slim *(PR [#8](https://github.com/visibilityspots/dockerfile-paperclip-runner/pull/8) by [@dependabot[bot]](https://github.com/apps/dependabot))*
+
+
 ## [v0.3.2-1] - 2026-12-22
 ### :construction_worker: Build System
 - [`85cdf2d`](https://github.com/visibilityspots/dockerfile-paperclip-runner/commit/85cdf2d98846618deae60d3c7e5e59ee397694de) - **deps**: bump node from 24.24.0-trixie-slim to 26.15.0-trixie-slim *(PR [#2](https://github.com/visibilityspots/dockerfile-paperclip-runner/pull/2) by [@dependabot[bot]](https://github.com/apps/dependabot))*
@@ -38,3 +43,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [v0.3.0]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/v0.2.0...v0.3.0
 [v0.3.1]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/v0.3.0...v0.3.1
 [v0.3.2-1]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/v0.3.1...v0.3.2-1
+[v0.3.2-2]: https://github.com/visibilityspots/dockerfile-paperclip-runner/compare/v0.3.2-1...v0.3.2-2

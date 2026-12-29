@@ -1,7 +1,7 @@
 # Remote runner for Paperclip agents: Claude Code CLI behind sshd, one unix user per agent role.
 # Runs read-only (--read-only --tmpfs /tmp). Needs root plus SETUID, SETGID and SYS_CHROOT; CHOWN,
 # FOWNER and SETPCAP are optional and switch on the /secrets and /local lockdown (see README).
-FROM node:26.15.0-trixie-slim
+FROM node:26.15.1-trixie-slim
 
 # The version of this image itself, not of anything inside it: a merged agent/* or Dependabot PR is
 # tagged v<IMAGE_VERSION>-<N> (.github/upstream-bump.sh --current reads this line). Raise it by hand
